@@ -19,6 +19,7 @@ mix deps.get
 mix test
 ```
 ## Minidote Architecture
+<pre>
 Minidote.Cluster / Application (Root Supervisor)
 ├── Registry (:unique, Minidote.ReplicaRegistry)
 ├── :pg (Erlang Process Groups Bus)
@@ -30,9 +31,11 @@ Minidote.Cluster / Application (Root Supervisor)
      └── ReplicaStack (:node_b) \[one_for_all]
           ├── MultinodeServer (:node_b)
           └── Broadcast (:node_b)
+</pre>
 
 ## Sample code to launch a ReplicaStack (MultinodeServer, Broadcast) and LinkLayer
 ```sh
+> iex -S mix
 {:ok, _reg} = Registry.start_link(keys: :unique, name: Minidote.ReplicaRegistry)
 {:ok, _ll} = Minidote.LinkLayer.start_link(name: Minidote.LinkLayer)
 {:ok, _sup_a, server_a} = Minidote.ReplicaStack.start_replica(:node_a)
