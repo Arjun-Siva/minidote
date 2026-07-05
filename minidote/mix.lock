@@ -1,0 +1,3 @@
+%{
+  "antidote_crdt": {:hex, :antidote_crdt, "0.1.3", "fbad3c65ba21e781c9e3d064c483d42f0cc52fc7145f2c317a918c31224270bb", [:rebar3], [], "hexpm", "5625673bb3227f5a77795c995f3139fcb5dc58117b1ab7aac14a6fdde58d7c6b"},
+}
