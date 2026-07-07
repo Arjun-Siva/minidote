@@ -47,3 +47,15 @@ update_2 = {key, :add, "Banana"}
 Minidote.MultinodeServer.update_objects(via_server_a, [update_1, update_2])
 Minidote.MultinodeServer.read_objects(via_server_a, [key])
 ```
+
+## Launching ReplicaStacks with 
+```sh
+> iex -S mix
+Minidote.active_replicas()
+Minidote.start_replica(:node_beta)
+Minidote.active_replicas()
+key = {"k", :antidote_crdt_set_aw, "user"}
+Minidote.update_objects([{key, :add, "Apple"}])
+Minidote.update_objects([{key, :add, "Banana"}])
+Minidote.read_objects([key], replica: :node_beta)
+```
