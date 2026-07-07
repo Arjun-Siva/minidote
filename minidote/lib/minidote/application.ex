@@ -5,13 +5,26 @@ defmodule Minidote.Application do
 
   @impl true
   def start(_type, _args) do
-    Logger.notice("#{node()}: starting minidote (single-node)")
+    Logger.notice("#{node()}: starting minidote (multi-node)")
 
     children = [
-      # The default store used by the top-level `Minidote` API.
-      {Minidote.Server, name: Minidote.Server, replica_id: node()}
+      # Local process discovery registry
+      {Registry, keys: :unique, name: Minidote.ReplicaRegistry},
+
+      # Shared link layer
+      Minidote.LinkLayer,
+
+      # Dynamic supervisor for replica stacks
+      Minidote.ReplicaSupervisor
     ]
 
-    Supervisor.start_link(children, strategy: :one_for_one, name: Minidote.Supervisor)
+    opts = [strategy: :one_for_one, name: Minidote.Supervisor]
+    {:ok, sup_pid} = Supervisor.start_link(children, opts)
+
+    # Boot initial default replicas if configured (defaults to [:default_node])
+    initial_replicas = Application.get_env(:minidote, :initial_replicas, [:default_node])
+    Enum.each(initial_replicas, &Minidote.start_replica/1)
+
+    {:ok, sup_pid}
   end
 end

@@ -25,10 +25,10 @@ Minidote.Cluster / Application (Root Supervisor)
 ├── :pg (Erlang Process Groups Bus)
 ├── Minidote.LinkLayer (Shared Global Network Simulator/Router)
 └── Minidote.DynamicReplicaSupervisor (DynamicSupervisor)
-     ├── ReplicaStack (:node_a) \[one_for_all]
+     ├── ReplicaStack (:node_a) [one_for_all]
      │    ├── MultinodeServer (:node_a)
      │    └── Broadcast (:node_a)
-     └── ReplicaStack (:node_b) \[one_for_all]
+     └── ReplicaStack (:node_b) [one_for_all]
           ├── MultinodeServer (:node_b)
           └── Broadcast (:node_b)
 </pre>
@@ -38,11 +38,12 @@ Minidote.Cluster / Application (Root Supervisor)
 > iex -S mix
 {:ok, _reg} = Registry.start_link(keys: :unique, name: Minidote.ReplicaRegistry)
 {:ok, _ll} = Minidote.LinkLayer.start_link(name: Minidote.LinkLayer)
-{:ok, _sup_a, server_a} = Minidote.ReplicaStack.start_replica(:node_a)
+{:ok, _sup_a, _server_a, _broadcast_a} = Minidote.ReplicaStack.start_replica(:node_a)
+via_server_a = {:via, Registry, {Minidote.ReplicaRegistry, {:server, :node_a}}}
 key = {"k", :antidote_crdt_set_aw, "user"}
-Minidote.MultinodeServer.read_objects(server_a, [key])
+Minidote.MultinodeServer.read_objects(via_server_a, [key])
 update_1 = {key, :add, "Apple"}
 update_2 = {key, :add, "Banana"}
-Minidote.MultinodeServer.update_objects(server_a, [update_1, update_2])
-Minidote.MultinodeServer.read_objects(server_a, [key])
+Minidote.MultinodeServer.update_objects(via_server_a, [update_1, update_2])
+Minidote.MultinodeServer.read_objects(via_server_a, [key])
 ```

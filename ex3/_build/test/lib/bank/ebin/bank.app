@@ -1,0 +1,9 @@
+{application,bank,
+             [{config_mtime,1778742817},
+              {optional_applications,[]},
+              {applications,[kernel,stdlib,elixir,logger]},
+              {description,"bank"},
+              {modules,['Elixir.Bank','Elixir.LinkLayer',
+                        'Elixir.LinkLayerDistr']},
+              {registered,[]},
+              {vsn,"0.1.0"}]}.

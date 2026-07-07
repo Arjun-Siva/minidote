@@ -49,12 +49,18 @@ defmodule Minidote.MultinodeServer do
 
   @impl true
   def init(opts) do
+    # this server's replica id provided by the initiator
+    replica_id = Keyword.get(opts, :replica_id, node())
+
+    # fetching the broadcast_layer's pid from registry incase the ReplicaStack Supervisor restarts the server
+    # On crash and restart, the attach_broadcast_layer() is not called, so broadcast layer's name has to be set statically
+    broadcast_via = {:via, Registry, {Minidote.ReplicaRegistry, {:broadcast, replica_id}}}
+
     state = %{
       crdts: %{},
-      # this server's replica id provided by the initiator
       replica: Keyword.get(opts, :replica_id, node()),
       # broadcast layer process' pid
-      broadcast_layer: %{}
+      broadcast_layer: broadcast_via
     }
 
     {:ok, state}

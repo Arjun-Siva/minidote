@@ -12,10 +12,16 @@ defmodule Minidote.ReplicaStack do
     [{server_pid, _}] = Registry.lookup(Minidote.ReplicaRegistry, {:server, replica_id})
     [{broadcast_pid, _}] = Registry.lookup(Minidote.ReplicaRegistry, {:broadcast, replica_id})
 
-    # Complete the post-boot handshake
-    :ok = Minidote.MultinodeServer.attach_broadcast_layer(server_pid, broadcast_pid)
+    # attaching the broadcast layer is not needed when using server from ReplicaStack
+    # coz the broadcast layer is resolved at the time of function call viva `:via´
+    # :ok = Minidote.MultinodeServer.attach_broadcast_layer(server_pid, broadcast_pid)
 
-    {:ok, sup_pid, server_pid}
+    {:ok, sup_pid, server_pid, broadcast_pid}
+  end
+
+  def start_link(replica_id) do
+    name = {:via, Registry, {Minidote.ReplicaRegistry, {:stack, replica_id}}}
+    Supervisor.start_link(__MODULE__, replica_id, name: name)
   end
 
   defp start_sup_link(replica_id) do
@@ -59,5 +65,14 @@ defmodule Minidote.ReplicaStack do
     ]
 
     Supervisor.init(children, strategy: :one_for_all)
+  end
+
+  @doc "Helper to get the live Server PID for a replica ID"
+  @spec get_server_pid(term()) :: pid()
+  def get_server_pid(replica_id) do
+    case Registry.lookup(Minidote.ReplicaRegistry, {:server, replica_id}) do
+      [{pid, _}] -> pid
+      [] -> nil
+    end
   end
 end
