@@ -24,3 +24,5 @@ minidote-*.tar
 
 # ignore notes
 .notes
+
+data/

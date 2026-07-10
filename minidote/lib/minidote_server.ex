@@ -126,14 +126,24 @@ defmodule Minidote.Server do
   def handle_cast({:remote_effects, _from, remote_vc, effects}, state) do
     # Delivery only applies effects; it never re-broadcasts
     new_crdts =
-      Enum.reduce(effects, state.crdts, fn {key, effect}, crdts ->
-        type = crdt_type(key)
-        st = crdt_for(%{state | crdts: crdts}, key)
-        {:ok, st2} = :antidote_crdt.update(type, effect, st)
-        Map.put(crdts, key, st2)
-      end)
+      Enum.reduce(
+        effects,
+        state.crdts,
+        fn {key, effect}, crdts ->
+          type = crdt_type(key)
+          st = crdt_for(%{state | crdts: crdts}, key)
+          {:ok, st2} = :antidote_crdt.update(type, effect, st)
+          Map.put(crdts, key, st2)
+        end
+      )
 
-    {:noreply, %{state | crdts: new_crdts, vc: VectorClock.merge(state.vc, remote_vc)}}
+    new_vc =
+      VectorClock.merge(
+        state.vc,
+        remote_vc
+      )
+
+    {:noreply, %{state | crdts: new_crdts, vc: new_vc}}
   end
 
   ## ------------------------------------------------------------------ Helpers

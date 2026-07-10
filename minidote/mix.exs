@@ -22,7 +22,8 @@ defmodule Minidote.MixProject do
     [
       # The CRDT library (Erlang). We use it as a black box: new/1, value/2,
       # downstream/3, update/3. See https://github.com/AntidoteDB/antidote_crdt
-      {:antidote_crdt, "~> 0.1.3"}
+      {:antidote_crdt, "~> 0.1.3"},
+      {:mix_test_watch, "~> 1.0", only: [:dev, :test], runtime: false}
     ]
   end
 end

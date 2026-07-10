@@ -56,14 +56,34 @@ defmodule Minidote.MultinodeServer do
     # On crash and restart, the attach_broadcast_layer() is not called, so broadcast layer's name has to be set statically
     broadcast_via = {:via, Registry, {Minidote.ReplicaRegistry, {:broadcast, replica_id}}}
 
-    state = %{
-      crdts: %{},
-      replica: Keyword.get(opts, :replica_id, node()),
-      # broadcast layer process' pid
-      broadcast_layer: broadcast_via
-    }
+    read_result = Persistence.read(replica_id)
 
-    {:ok, state}
+    case read_result do
+      # no backup found
+      {:error, :not_found} ->
+        state = %{
+          crdts: %{},
+          replica: Keyword.get(opts, :replica_id, node()),
+          # broadcast layer process' pid
+          broadcast_layer: broadcast_via
+        }
+
+        {:ok, state}
+
+      # backup found, restore to state
+      {:ok, crdts} ->
+        state = %{
+          crdts: crdts,
+          replica: Keyword.get(opts, :replica_id, node()),
+          # broadcast layer process' pid
+          broadcast_layer: broadcast_via
+        }
+
+        {:ok, state}
+
+      other ->
+        raise other
+    end
   end
 
   @impl true
@@ -85,12 +105,17 @@ defmodule Minidote.MultinodeServer do
   @impl true
   def handle_call({:update_objects, updates}, _from, state) do
     {_tmp_crdts, effects_reversed} =
-      Enum.reduce(updates, {state.crdts, []}, fn {key, op, arg}, {crdts, effs} ->
-        type = crdt_type(key)
-        crdt = crdt_for(%{state | crdts: crdts}, key)
-        {:ok, effect} = :antidote_crdt.downstream(type, {op, arg}, crdt)
-        {crdts, [{key, effect} | effs]}
-      end)
+      Enum.reduce(
+        updates,
+        {state.crdts, []},
+        fn
+          {key, op, arg}, {crdts, effs} ->
+            type = crdt_type(key)
+            crdt = crdt_for(%{state | crdts: crdts}, key)
+            {:ok, effect} = :antidote_crdt.downstream(type, {op, arg}, crdt)
+            {crdts, [{key, effect} | effs]}
+        end
+      )
 
     effects = Enum.reverse(effects_reversed)
 
@@ -105,12 +130,19 @@ defmodule Minidote.MultinodeServer do
   def handle_cast({:apply_effects, _from_replica_id, effects}, state) do
     # Purely apply the CRDT updates to our local state map
     new_crdts =
-      Enum.reduce(effects, state.crdts, fn {key, effect}, crdts ->
-        type = crdt_type(key)
-        st = crdt_for(%{state | crdts: crdts}, key)
-        {:ok, st2} = :antidote_crdt.update(type, effect, st)
-        Map.put(crdts, key, st2)
-      end)
+      Enum.reduce(
+        effects,
+        state.crdts,
+        fn {key, effect}, crdts ->
+          type = crdt_type(key)
+          st = crdt_for(%{state | crdts: crdts}, key)
+          {:ok, st2} = :antidote_crdt.update(type, effect, st)
+          Map.put(crdts, key, st2)
+        end
+      )
+
+    # crash restoration persistence
+    :ok = Persistence.write(state.replica, new_crdts)
 
     {:noreply, %{state | crdts: new_crdts}}
   end

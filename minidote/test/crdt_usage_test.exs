@@ -26,7 +26,8 @@ defmodule CrdtUsage do
     {:ok, effect_pc_2} =
       :antidote_crdt.downstream(:antidote_crdt_set_aw, {:remove, :my_item_1}, new_crdt_pc)
 
-    {:ok, new_new_crdt_pc} =
+    # TODO understand and fix this
+    {:ok, _new_new_crdt_pc} =
       :antidote_crdt.update(:antidote_crdt_set_aw, effect_pc_2, new_crdt_pc)
 
     # What order must the effects arrive at laptop 1?

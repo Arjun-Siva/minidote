@@ -5,6 +5,7 @@ defmodule Minidote.Application do
 
   @impl true
   def start(_type, _args) do
+    Persistence.open()
     Logger.notice("#{node()}: starting minidote (multi-node)")
 
     children = [
@@ -26,5 +27,11 @@ defmodule Minidote.Application do
     Enum.each(initial_replicas, &Minidote.start_replica/1)
 
     {:ok, sup_pid}
+  end
+
+  @impl true
+  def stop(_state) do
+    Persistence.close()
+    :ok
   end
 end
