@@ -21,7 +21,9 @@ defmodule Minidote.Broadcast do
           vc: VectorClock.t(),
           counter: non_neg_integer(),
           seen_messag_ids: MapSet.t(),
-          holdback_buffer: list(envelope())
+          holdback_buffer: list(envelope()),
+          status: term(),
+          sync_replicas: []
         }
 
   # envelope is used only by the broadcast layer. it will be uncovered at the this layer and only the effects are sent to MultinodeServer
@@ -67,6 +69,11 @@ defmodule Minidote.Broadcast do
     GenServer.cast(bl, {:deliver, envelope})
   end
 
+  @doc "Deliver a protocol control message from the LinkLayer"
+  def deliver_protocol_msg(bl, msg) do
+    GenServer.cast(bl, msg)
+  end
+
   ## GenServer callbacks
   @impl true
   def init(opts) do
@@ -83,11 +90,39 @@ defmodule Minidote.Broadcast do
       vc: VectorClock.new(),
       counter: 0,
       seen_message_ids: MapSet.new(),
-      holdback_buffer: []
+      holdback_buffer: [],
+
+      # for booting
+      status: :syncing,
+      sync_replies: []
     }
 
-    {:ok, state}
+    {:ok, state, {:continue, :join_cluster}}
   end
+
+  @impl true
+  def handle_continue(:join_cluster, state) do
+    peers = LinkLayer.other_nodes(state.linklayer_pid)
+
+    if peers == [] do
+      IO.puts("[Node #{state.replica_id}] No peers. Active.")
+      {:noreply, %{state | status: :active}}
+    else
+      IO.puts("[Node #{state.replica_id}] Found peers. Syncing...")
+
+      # cast to other broadcast layers' pid directly to get their vector clocks
+      Enum.each(peers, fn peer_pid ->
+        GenServer.cast(peer_pid, {:sync_ping, state.replica_id})
+      end)
+
+      # 1 second timeout
+      # Wait for a second to receive VCs from other nodes
+      Process.send_after(self(), :evaluate_clocks, 1000)
+      {:noreply, %{state | status: :syncing, sync_replies: []}}
+    end
+  end
+
+  # --- STANDARD BROADCAST LOGIC ---
 
   @impl true
   def handle_cast({:broadcast, effects}, state) do
@@ -132,6 +167,107 @@ defmodule Minidote.Broadcast do
         # hold the line, love isn't always on time
         {:noreply, %{state | holdback_buffer: [envelope | state.holdback_buffer]}}
       end
+    end
+  end
+
+  # --- PROTOCOL MESSAGING (Phase 1 & Phase 2) ---
+
+  @impl true
+  def handle_cast({:sync_ping, from_replica_id}, state) do
+    msg =
+      if state.status == :active do
+        {:sync_pong, state.replica_id, state.vc}
+      else
+        {:sync_error, state.replica_id, :im_syncing}
+      end
+
+    LinkLayer.send_async_protocol_msg(state.linklayer_pid, msg, from_replica_id)
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_cast({:sync_pong, peer_replica_id, peer_vc}, state) do
+    if state.status == :syncing do
+      {:noreply, %{state | sync_replies: [{peer_replica_id, peer_vc} | state.sync_replies]}}
+    else
+      {:noreply, state}
+    end
+  end
+
+  @impl true
+  def handle_cast({:sync_error, _peer_replica_id, _reason}, state), do: {:noreply, state}
+
+  @impl true
+  def handle_cast({:fetch_state, from_replica_id}, state) do
+    if state.status == :active do
+      # 1. Ask local server for the binary snapshot
+      {:ok, binary} = MultinodeServer.get_binary(state.server_pid)
+      # 2. Send it back to the requesting node (broadcast layer)
+      msg = {:sync_state_reply, binary, state.vc}
+      LinkLayer.send_async_protocol_msg(state.linklayer_pid, msg, from_replica_id)
+    end
+
+    {:noreply, state}
+  end
+
+  # --- PROTOCOL RECONCILIATION (Phase 3) ---
+
+  @impl true
+  def handle_cast({:sync_state_reply, binary_data, peer_vc}, state) do
+    if state.status == :syncing do
+      IO.puts("[Node #{state.replica_id}] Received snapshot! Reconciling...")
+
+      # 1. Send the binary to the Server layer
+      MultinodeServer.overwrite_from_binary(state.server_pid, binary_data)
+
+      # 2. Prune the buffer of stale messages
+      # Loop through the messages that were collected in the holdback_buffer during :syncing
+      # Drop messages whose sender's value in their VC <= sender's value our new VC -- this just means that we already have this update in our state
+      pruned_buffer =
+        Enum.reject(state.holdback_buffer, fn env ->
+          sender_replica_id = env.from
+          msg_tick = VectorClock.get(env.vc, sender_replica_id)
+          peer_tick = VectorClock.get(peer_vc, sender_replica_id)
+          msg_tick <= peer_tick
+        end)
+
+      # 3. Transition to Active
+      state = %{state | status: :active, vc: peer_vc, holdback_buffer: pruned_buffer}
+
+      # 4. Flush the future/concurrent messages that survived the prune
+      {:noreply, flush_buffer(state)}
+    else
+      {:noreply, state}
+    end
+  end
+
+  # --- TIMEOUT EVALUATION ---
+
+  @impl true
+  def handle_info(:evaluate_clocks, state) do
+    if state.sync_replies == [] do
+      IO.puts("[Node #{state.replica_id}] Sync failed (no valid pongs). Falling back to active.")
+      {:noreply, %{state | status: :active}}
+    else
+      # Sort by total clock ticks (highest first) - proxy for the age of the nodes
+      [{best_peer, _best_vc} | _others] =
+        Enum.sort_by(
+          state.sync_replies,
+          fn {_id, vc} ->
+            Map.values(vc) |> Enum.sum()
+          end,
+          :desc
+        )
+
+      IO.puts("[Node #{state.replica_id}] Fetching state from best peer: #{best_peer}")
+
+      # Request the snapshot from the chosen peer!
+      msg = {:fetch_state, state.replica_id}
+      LinkLayer.send_async_protocol_msg(state.linklayer_pid, msg, best_peer)
+
+      # NOTE: may be add another timeout here if the best peer doesn't reply
+
+      {:noreply, state}
     end
   end
 

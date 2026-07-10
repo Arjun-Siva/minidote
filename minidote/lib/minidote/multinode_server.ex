@@ -35,6 +35,16 @@ defmodule Minidote.MultinodeServer do
     GenServer.call(server, {:update_objects, updates})
   end
 
+  @doc "Requests full binary state of CRDTs"
+  def get_binary(server) do
+    GenServer.call(server, :get_binary)
+  end
+
+  @doc "Overwrites the local CRDTs state from a downloaded binary"
+  def overwrite_from_binary(server, binary_data) do
+    GenServer.cast(server, {:overwrite_from_binary, binary_data})
+  end
+
   @doc """
   Called by `Minidote.Broadcast` when effects are causally ready to be applied locally
   """
@@ -59,7 +69,6 @@ defmodule Minidote.MultinodeServer do
     state = %{
       crdts: %{},
       replica: Keyword.get(opts, :replica_id, node()),
-      # broadcast layer process' pid
       broadcast_layer: broadcast_via
     }
 
@@ -102,6 +111,21 @@ defmodule Minidote.MultinodeServer do
   end
 
   @impl true
+  def handle_call(:get_binary, _from, state) do
+    # Loop through the crdts map, converting each CRDT state to a binary
+    binary_map =
+      Map.new(state.crdts, fn {key, crdt_state} ->
+        {key, :antidote_crdt.to_binary(crdt_state)}
+      end)
+
+    # converting the entire map to a erlang binary
+    # in future, the binary blob can be used for persistence in disk
+    network_payload = :erlang.term_to_binary(binary_map)
+
+    {:reply, {:ok, network_payload}, state}
+  end
+
+  @impl true
   def handle_cast({:apply_effects, _from_replica_id, effects}, state) do
     # Purely apply the CRDT updates to our local state map
     new_crdts =
@@ -111,6 +135,24 @@ defmodule Minidote.MultinodeServer do
         {:ok, st2} = :antidote_crdt.update(type, effect, st)
         Map.put(crdts, key, st2)
       end)
+
+    {:noreply, %{state | crdts: new_crdts}}
+  end
+
+  @impl true
+  def handle_cast({:overwrite_from_binary, network_payload}, state) do
+    # Decode the network payload back into our %{key => binary} map
+    binary_map = :erlang.binary_to_term(network_payload)
+
+    # Loop through the map, parsing each binary back into a usable CRDT state
+    new_crdts =
+      Map.new(binary_map, fn {key, binary_data} ->
+        {key, :antidote_crdt.from_binary(binary_data)}
+      end)
+
+    IO.puts(
+      "[Server #{state.replica}] Successfully restored #{map_size(new_crdts)} CRDTs from snapshot"
+    )
 
     {:noreply, %{state | crdts: new_crdts}}
   end

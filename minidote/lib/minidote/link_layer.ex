@@ -41,6 +41,13 @@ defmodule Minidote.LinkLayer do
   end
 
   @doc """
+  Sends a protocol control message (like sync pings/pongs) to a specific target replica's broadcast layer
+  """
+  def send_async_protocol_msg(ll, msg, target_replica_id) do
+    GenServer.cast(ll, {:send_protocol, msg, target_replica_id})
+  end
+
+  @doc """
   Returns all member Broadcast PIDs currently registered across the cluster
   """
   @spec all_nodes(GenServer.server()) :: [pid()]
@@ -91,5 +98,21 @@ defmodule Minidote.LinkLayer do
       |> Enum.reject(&(&1 == caller_broadcast_pid))
 
     {:reply, peers, state}
+  end
+
+  @impl true
+  def handle_cast({:send_protocol, msg, target_replica_id}, state) do
+    # Look up the target's Broadcast PID via the Registry
+    case Registry.lookup(Minidote.ReplicaRegistry, {:broadcast, target_replica_id}) do
+      [{target_pid, _}] ->
+        # Send the control message directly to the target's GenServer mailbox
+        Minidote.Broadcast.deliver_protocol_msg(target_pid, msg)
+
+      [] ->
+        # Node might be offline, drop the message (simulating network reality!)
+        :ok
+    end
+
+    {:noreply, state}
   end
 end
