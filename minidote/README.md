@@ -33,29 +33,14 @@ Minidote.Cluster / Application (Root Supervisor)
           └── Broadcast (:node_b)
 </pre>
 
-## Sample code to launch a ReplicaStack (MultinodeServer, Broadcast) and LinkLayer
+## Launching ReplicaStacks with Replica Supervisor
 ```sh
 > iex -S mix
-{:ok, _reg} = Registry.start_link(keys: :unique, name: Minidote.ReplicaRegistry)
-{:ok, _ll} = Minidote.LinkLayer.start_link(name: Minidote.LinkLayer)
-{:ok, _sup_a, _server_a, _broadcast_a} = Minidote.ReplicaStack.start_replica(:node_a)
-via_server_a = {:via, Registry, {Minidote.ReplicaRegistry, {:server, :node_a}}}
-key = {"k", :antidote_crdt_set_aw, "user"}
-Minidote.MultinodeServer.read_objects(via_server_a, [key])
-update_1 = {key, :add, "Apple"}
-update_2 = {key, :add, "Banana"}
-Minidote.MultinodeServer.update_objects(via_server_a, [update_1, update_2])
-Minidote.MultinodeServer.read_objects(via_server_a, [key])
-```
-
-## Launching ReplicaStacks with 
-```sh
-> iex -S mix
-Minidote.active_replicas()
-Minidote.start_replica(:node_beta)
 Minidote.active_replicas()
 key = {"k", :antidote_crdt_set_aw, "user"}
 Minidote.update_objects([{key, :add, "Apple"}])
 Minidote.update_objects([{key, :add, "Banana"}])
+Minidote.start_replica(:node_beta)
+Minidote.active_replicas()
 Minidote.read_objects([key], replica: :node_beta)
 ```
