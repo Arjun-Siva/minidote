@@ -1,7 +1,7 @@
 defmodule Minidote.MultinodeServer do
   use GenServer
 
-  alias Minidote.VectorClock
+  alias Minidote.{VectorClock, Broadcast}
 
   @type key :: {binary(), :antidote_crdt.typ(), binary()}
   @type update :: {key(), op :: atom(), arg :: any()}
@@ -9,14 +9,15 @@ defmodule Minidote.MultinodeServer do
   @type state :: %{
           crdts: %{optional(key()) => :antidote_crdt.crdt()},
           replica: VectorClock.actor(),
-          broadcast_layer: GenServer.server()
+          broadcast_layer: GenServer.server(),
+          saved_vc: VectorClock.t()
         }
 
   ## Client API
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
-    name = Keyword.fetch!(opts, :name)
+    name = Keyword.get(opts, :name, __MODULE__)
     GenServer.start_link(__MODULE__, opts, name: name)
   end
 
@@ -36,7 +37,7 @@ defmodule Minidote.MultinodeServer do
   end
 
   @doc "Requests full binary state of CRDTs"
-  def get_binary(server) do
+  def get_binary(server \\ __MODULE__) do
     GenServer.call(server, :get_binary)
   end
 
@@ -62,38 +63,16 @@ defmodule Minidote.MultinodeServer do
     # this server's replica id provided by the initiator
     replica_id = Keyword.get(opts, :replica_id, node())
 
-    # fetching the broadcast_layer's pid from registry incase the ReplicaStack Supervisor restarts the server
-    # On crash and restart, the attach_broadcast_layer() is not called, so broadcast layer's name has to be set statically
-    broadcast_via = {:via, Registry, {Minidote.ReplicaRegistry, {:broadcast, replica_id}}}
+    # refer local Broadcast process by its static registered name
+    broadcast_target = Minidote.Broadcast
 
-    read_result = Persistence.read(replica_id)
+    state = %{
+      crdts: %{},
+      replica: replica_id,
+      broadcast_layer: broadcast_target
+    }
 
-    case read_result do
-      # no backup found
-      {:error, :not_found} ->
-        state = %{
-          crdts: %{},
-          replica: Keyword.get(opts, :replica_id, node()),
-          # broadcast layer process' pid
-          broadcast_layer: broadcast_via
-        }
-
-        {:ok, state}
-
-      # backup found, restore to state
-      {:ok, crdts} ->
-        state = %{
-          crdts: crdts,
-          replica: Keyword.get(opts, :replica_id, node()),
-          # broadcast layer process' pid
-          broadcast_layer: broadcast_via
-        }
-
-        {:ok, state}
-
-      other ->
-        raise other
-    end
+    {:ok, state}
   end
 
   @impl true
@@ -109,7 +88,11 @@ defmodule Minidote.MultinodeServer do
         {key, :antidote_crdt.value(type, crdt_for(state, key))}
       end)
 
-    {:reply, {:ok, results}, state}
+    # Grab fresh authoritative clock from the broadcast layer
+    {:ok, current_vc} = Broadcast.get_vc(state.broadcast_layer)
+
+    # Return data alongside the Vector Clock
+    {:reply, {:ok, results, current_vc}, state}
   end
 
   @impl true
@@ -129,11 +112,10 @@ defmodule Minidote.MultinodeServer do
 
     effects = Enum.reverse(effects_reversed)
 
-    # Hand off the prepared effects to the Broadcast layer
-    # Broadcast will tick the clock, hand off to link layer
-    Minidote.Broadcast.broadcast(state.broadcast_layer, effects)
+    # Synchronously call broadcast and receive the incremented clock
+    {:ok, new_vc} = Broadcast.broadcast(state.broadcast_layer, effects)
 
-    {:reply, :ok, state}
+    {:reply, {:ok, new_vc}, state}
   end
 
   @impl true
@@ -166,22 +148,13 @@ defmodule Minidote.MultinodeServer do
         end
       )
 
-    # crash restoration persistence
-    :ok = Persistence.write(state.replica, new_crdts)
-
     {:noreply, %{state | crdts: new_crdts}}
   end
 
   @impl true
   def handle_cast({:overwrite_from_binary, network_payload}, state) do
-    # Decode the network payload back into our %{key => binary} map
-    binary_map = :erlang.binary_to_term(network_payload)
-
     # Loop through the map, parsing each binary back into a usable CRDT state
-    new_crdts =
-      Map.new(binary_map, fn {key, binary_data} ->
-        {key, :antidote_crdt.from_binary(binary_data)}
-      end)
+    new_crdts = unpack_crdt_map(network_payload)
 
     IO.puts(
       "[Server #{state.replica}] Successfully restored #{map_size(new_crdts)} CRDTs from snapshot"
@@ -196,5 +169,13 @@ defmodule Minidote.MultinodeServer do
 
   defp crdt_for(state, key) do
     Map.get_lazy(state.crdts, key, fn -> :antidote_crdt.new(crdt_type(key)) end)
+  end
+
+  defp unpack_crdt_map(network_payload) do
+    binary_map = :erlang.binary_to_term(network_payload)
+
+    Map.new(binary_map, fn {key, binary_data} ->
+      {key, :antidote_crdt.from_binary(binary_data)}
+    end)
   end
 end

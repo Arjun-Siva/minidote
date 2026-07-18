@@ -8,7 +8,8 @@ defmodule Minidote.LinkLayer do
   @default_group :minidote_replicas
 
   @type state :: %{
-          group: atom()
+          group: atom(),
+          status: atom()
         }
 
   @doc """
@@ -63,13 +64,25 @@ defmodule Minidote.LinkLayer do
     GenServer.call(ll, {:other_nodes, self()})
   end
 
+  ## Test helpers to simulate delay
+
+  @doc "Pauses outbound network traffic, buffering all outgoing envelopes."
+  def pause(ll) do
+    GenServer.call(ll, :pause)
+  end
+
+  @doc "Resumes network traffic and immediately delivers all buffered envelopes."
+  def resume(ll) do
+    GenServer.call(ll, :resume)
+  end
+
   ## GenServer Callbacks
 
   @impl true
   def init(opts) do
     group = Keyword.get(opts, :group, @default_group)
     _ = :pg.start_link()
-    {:ok, %{group: group}}
+    {:ok, %{group: group, status: :active, buffer: []}}
   end
 
   @impl true
@@ -78,12 +91,34 @@ defmodule Minidote.LinkLayer do
     {:reply, :ok, state}
   end
 
+  # --- Add Pause / Resume Callbacks ---
+  @impl true
+  def handle_call(:pause, _from, state) do
+    {:reply, :ok, %{state | status: :paused}}
+  end
+
+  @impl true
+  def handle_call(:resume, _from, state) do
+    # Flush all buffered messages to their intended targets
+    Enum.each(Enum.reverse(state.buffer), fn {data, target} ->
+      Minidote.Broadcast.deliver(target, data)
+    end)
+
+    {:reply, :ok, %{state | status: :active, buffer: []}}
+  end
+
   @impl true
   def handle_call({:send, data, target}, _from, state) do
     # Dispatches the envelope to the target Broadcast process mailbox
-    # send(target, {:link_layer_msg, data})
-    Minidote.Broadcast.deliver(target, data)
-    {:reply, :ok, state}
+    case state.status do
+      :active ->
+        Minidote.Broadcast.deliver(target, data)
+        {:reply, :ok, state}
+
+      :paused ->
+        # Queue the transmission for later release
+        {:reply, :ok, %{state | buffer: [{data, target} | state.buffer]}}
+    end
   end
 
   @impl true
@@ -102,16 +137,12 @@ defmodule Minidote.LinkLayer do
 
   @impl true
   def handle_cast({:send_protocol, msg, target_replica_id}, state) do
-    # Look up the target's Broadcast PID via the Registry
-    case Registry.lookup(Minidote.ReplicaRegistry, {:broadcast, target_replica_id}) do
-      [{target_pid, _}] ->
-        # Send the control message directly to the target's GenServer mailbox
-        Minidote.Broadcast.deliver_protocol_msg(target_pid, msg)
+    # In BEAM distribution, {process_name, node_name} automatically routes
+    # over the TCP/IP network to the named GenServer on that specific machine.
+    remote_target = {Minidote.Broadcast, target_replica_id}
 
-      [] ->
-        # Node might be offline, drop the message (simulating network reality!)
-        :ok
-    end
+    # We use GenServer.cast directly to the remote tuple
+    GenServer.cast(remote_target, msg)
 
     {:noreply, state}
   end
